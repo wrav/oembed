@@ -282,4 +282,50 @@ class OembedServiceTest extends Unit
         // If we get here without exceptions, the validation is working
         $this->assertTrue(true);
     }
+
+    /**
+     * Test CookieBot GDPR attributes manipulation and src removal (fixes #183)
+     */
+    public function testApplyGdprAttributesWithCookieBotEnabled()
+    {
+        $this->mockSettings->enableGdprCookieBot = true;
+
+        $dom = new \DOMDocument();
+        $iframe = $dom->createElement('iframe');
+        $iframe->setAttribute('src', 'https://www.youtube.com/embed/123');
+        $dom->appendChild($iframe);
+
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('applyGdprAttributes');
+        $method->setAccessible(true);
+
+        $method->invokeArgs($this->service, [$iframe, 'https://www.youtube.com/embed/123']);
+
+        $this->assertEquals('https://www.youtube.com/embed/123', $iframe->getAttribute('data-cookieblock-src'));
+        $this->assertEquals('marketing', $iframe->getAttribute('data-cookieconsent'));
+        $this->assertFalse($iframe->hasAttribute('src'), 'src attribute should be removed when CookieBot GDPR is enabled');
+    }
+
+    /**
+     * Test that CookieBot GDPR attributes are not applied and src is retained when disabled
+     */
+    public function testApplyGdprAttributesWithCookieBotDisabled()
+    {
+        $this->mockSettings->enableGdprCookieBot = false;
+
+        $dom = new \DOMDocument();
+        $iframe = $dom->createElement('iframe');
+        $iframe->setAttribute('src', 'https://www.youtube.com/embed/123');
+        $dom->appendChild($iframe);
+
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('applyGdprAttributes');
+        $method->setAccessible(true);
+
+        $method->invokeArgs($this->service, [$iframe, 'https://www.youtube.com/embed/123']);
+
+        $this->assertFalse($iframe->hasAttribute('data-cookieblock-src'));
+        $this->assertFalse($iframe->hasAttribute('data-cookieconsent'));
+        $this->assertEquals('https://www.youtube.com/embed/123', $iframe->getAttribute('src'));
+    }
 }
