@@ -1,5 +1,15 @@
 # oEmbed Changelog
 
+## 3.2.3 - 2026-11-29
+
+### Fixed
+
+- Remove `src` attribute from iframe when GDPR CookieBot integration is enabled to prevent content and cookies from loading prior to user consent (#183). Thanks @JeroenJRP
+
+### Added
+
+- Unit tests for CookieBot GDPR attribute manipulation and `src` attribute removal in `OembedServiceTest`
+
 ## 3.2.2 - 2026-05-01
 
 ### Fixed
