@@ -135,4 +135,18 @@ class OembedFieldTest extends TestCase
         $this->assertInstanceOf(OembedModel::class, $result);
         $this->assertEmpty($result->url);
     }
+
+    /**
+     * An empty field must resolve to null in GraphQL instead of throwing
+     */
+    public function testGqlResolverReturnsNullForEmptyField()
+    {
+        $this->field->handle = 'video';
+        $resolve = $this->field->getContentGqlType()['resolve'];
+
+        // Empty required field: normalizeValue() returns null
+        $this->assertNull($resolve(['video' => null], []));
+        // Empty optional field: normalizeValue() returns an OembedModel with an empty URL
+        $this->assertNull($resolve(['video' => new OembedModel(null)], []));
+    }
 }
