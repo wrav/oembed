@@ -114,10 +114,13 @@ class OembedField extends Field
             ],
             // Use the `resolve` method to convert the field value into a format that can be used by the oEmbed services embed method
             'resolve' => function($source, $arguments) use ($handle) {
-                try {
-                    $url = $source[$handle]['url'];
-                } catch (\Exception $e) {
-                    throw new \Exception('The oEmbed field is not set.');
+                // An empty field resolves to null: normalizeValue() returns null for an empty
+                // required field and an OembedModel with an empty URL for an empty optional one.
+                $value = $source[$handle] ?? null;
+                $url = $value['url'] ?? null;
+
+                if (!$url) {
+                    return null;
                 }
 
                 if (isset($arguments['options'])) {
