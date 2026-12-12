@@ -1,5 +1,19 @@
 # oEmbed Changelog
 
+## 3.2.4 - 2026-12-12
+
+### Fixed
+
+- GraphQL queries no longer fail with "The oEmbed field is not set." when an oEmbed field has no value; the field now resolves to `null` (fixes #185, #186). Thanks @kevinsleegerslameco
+
+### Changed
+
+- An empty optional oEmbed field now resolves to `null` in GraphQL instead of an object with empty properties, and no longer triggers an embed request for an empty URL. Queries that read sub-fields such as `video.title` should null-check the field.
+
+### Added
+
+- Unit test for the GraphQL resolver returning `null` for empty fields in `OembedFieldTest`
+
 ## 3.2.3 - 2026-11-29
 
 ### Fixed
