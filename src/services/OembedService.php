@@ -32,6 +32,7 @@ class OembedService extends Component
 {
     private const YOUTUBE_PATTERN = '/(?:http|https)*?:*\/\/(?:www\.|)(?:youtube\.com|m\.youtube\.com|youtu\.be|youtube-nocookie\.com)/i';
     private const VIMEO_PATTERN = '/vimeo\.com/i';
+    private const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     
     private const DEFAULT_CACHE_KEYS = [
         'title', 'description', 'url', 'type', 'tags', 'images', 'image',
@@ -199,6 +200,8 @@ class OembedService extends Component
      */
     protected function createEmbed(string $url, array $options, array $factories): ?EmbedAdapter
     {
+        $crawler = null;
+
         try {
             array_multisort($options);
             
@@ -208,6 +211,9 @@ class OembedService extends Component
             $curlClient->setSettings($cookieSettings);
             
             $crawler = new \Embed\Http\Crawler($curlClient);
+            $crawler->addDefaultHeaders([
+                'User-Agent' => self::DEFAULT_USER_AGENT,
+            ]);
             $embed = new Embed($crawler);
         
             // Add custom factories
@@ -221,12 +227,175 @@ class OembedService extends Component
             $infos->setSettings($options);
             $data = $infos->getOEmbed()->all();
 
+            if (empty($data) && $this->extractYouTubeVideoId($url) !== null) {
+                $directData = $this->fetchYouTubeOembed($crawler, $url);
+                if (!empty($directData)) {
+                    $data = $directData;
+                }
+            }
+
             return new EmbedAdapter($data, $infos);
         } catch (Exception $e) {
             $this->logError($e->getMessage());
+
+            if ($crawler !== null && $this->extractYouTubeVideoId($url) !== null) {
+                $directData = $this->fetchYouTubeOembed($crawler, $url);
+                if (!empty($directData)) {
+                    return new EmbedAdapter($directData);
+                }
+            }
+
             $this->triggerBrokenUrlEvent($url);
             return null;
         }
+    }
+
+    /**
+     * Fetch oEmbed metadata directly from YouTube's oEmbed endpoint.
+     */
+    protected function fetchYouTubeOembed(\Embed\Http\Crawler $crawler, string $url): array
+    {
+        $videoId = $this->extractYouTubeVideoId($url);
+        if ($videoId === null) {
+            return [];
+        }
+
+        try {
+            $endpoint = 'https://www.youtube.com/oembed?' . http_build_query([
+                'url' => 'https://www.youtube.com/watch?v=' . $videoId,
+                'format' => 'json',
+            ]);
+
+            $request = $crawler->createRequest('GET', $endpoint);
+            $response = $crawler->sendRequest($request);
+
+            if ($response->getStatusCode() !== 200) {
+                return [];
+            }
+
+            $data = json_decode((string)$response->getBody(), true);
+            return is_array($data) && !empty($data['html']) ? $data : [];
+        } catch (\Throwable $e) {
+            $this->logError($e->getMessage());
+            return [];
+        }
+    }
+
+    /**
+     * Extract a validated 11-character YouTube video ID from supported URL formats.
+     */
+    protected function extractYouTubeVideoId(string $url): ?string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return null;
+        }
+
+        $host = strtolower($parts['host']);
+        $path = trim($parts['path'] ?? '', '/');
+        $segments = $path === '' ? [] : explode('/', $path);
+        $videoId = null;
+
+        if (in_array($host, ['youtu.be', 'www.youtu.be'], true)) {
+            $videoId = $segments[0] ?? null;
+        } elseif (in_array($host, [
+            'youtube.com',
+            'www.youtube.com',
+            'm.youtube.com',
+            'music.youtube.com',
+            'youtube-nocookie.com',
+            'www.youtube-nocookie.com',
+        ], true)) {
+            $firstSegment = strtolower($segments[0] ?? '');
+            if ($firstSegment === 'watch') {
+                parse_str($parts['query'] ?? '', $query);
+                $videoId = is_string($query['v'] ?? null) ? $query['v'] : null;
+            } elseif (in_array($firstSegment, ['embed', 'v', 'shorts', 'live'], true)) {
+                $videoId = $segments[1] ?? null;
+            }
+        }
+
+        if ($videoId === null || !preg_match('/^[a-zA-Z0-9_-]{11}$/', $videoId)) {
+            return null;
+        }
+
+        return $videoId;
+    }
+
+    /**
+     * Parse a YouTube timestamp parameter (e.g. "90", "90s", "1m30s", "1h2m3s") into seconds.
+     */
+    protected function parseYouTubeTimestamp(string $timestamp): ?int
+    {
+        if (ctype_digit($timestamp)) {
+            $seconds = (int)$timestamp;
+            return $seconds > 0 ? $seconds : null;
+        }
+
+        if (preg_match('/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i', $timestamp, $matches)) {
+            $hours = !empty($matches[1]) ? (int)$matches[1] : 0;
+            $minutes = !empty($matches[2]) ? (int)$matches[2] : 0;
+            $secs = !empty($matches[3]) ? (int)$matches[3] : 0;
+            $total = ($hours * 3600) + ($minutes * 60) + $secs;
+            return $total > 0 ? $total : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve the iframe src URL for fallback rendering, converting YouTube watch/short URLs to /embed/{id}.
+     */
+    protected function getFallbackIframeUrl(string $url): string
+    {
+        $videoId = $this->extractYouTubeVideoId($url);
+        if ($videoId === null) {
+            return $url;
+        }
+
+        $embedUrl = 'https://www.youtube.com/embed/' . $videoId;
+        $parts = parse_url($url);
+        $preserved = [];
+
+        if (!empty($parts['query'])) {
+            parse_str($parts['query'], $query);
+
+            if (!empty($query['list']) && is_string($query['list'])) {
+                $preserved['list'] = $query['list'];
+            }
+
+            if (isset($query['start']) && is_numeric($query['start']) && (int)$query['start'] > 0) {
+                $preserved['start'] = (int)$query['start'];
+            } elseif (!empty($query['t']) && is_string($query['t'])) {
+                $start = $this->parseYouTubeTimestamp($query['t']);
+                if ($start !== null) {
+                    $preserved['start'] = $start;
+                }
+            }
+        }
+
+        if (!empty($preserved)) {
+            $embedUrl .= '?' . http_build_query($preserved);
+        }
+
+        return $embedUrl;
+    }
+
+    /**
+     * Build fallback iframe HTML for a URL when oEmbed extraction fails or returns empty data.
+     */
+    protected function buildFallbackIframeHtml(string $url): ?string
+    {
+        if (empty($url)) {
+            return null;
+        }
+
+        if ($this->extractYouTubeVideoId($url) !== null) {
+            $embedUrl = $this->getFallbackIframeUrl($url);
+            return '<iframe src="' . htmlspecialchars($embedUrl, ENT_QUOTES, 'UTF-8') . '" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen=""></iframe>';
+        }
+
+        return '<iframe src="' . $url . '"></iframe>';
     }
 
     /**
@@ -235,7 +404,7 @@ class OembedService extends Component
     private function createFallbackAdapter(string $url): FallbackAdapter
     {
         return new FallbackAdapter([
-            'html' => $url ? '<iframe src="' . $url . '"></iframe>' : null
+            'html' => $this->buildFallbackIframeHtml($url)
         ]);
     }
 
@@ -275,23 +444,39 @@ class OembedService extends Component
     private function getCookieSettings(): array
     {
         $settings = [];
-        
-        // Set custom cookies path if configured
+
+        // Set custom cookies path if configured and writable
         if (!empty($this->settings->cookiesPath)) {
             $cookiesDir = rtrim($this->settings->cookiesPath, '/');
             if (!is_dir($cookiesDir)) {
                 @mkdir($cookiesDir, 0755, true);
             }
-            $settings['cookies_path'] = $cookiesDir . '/embed-cookies.txt';
-        } else {
-            // Use plugin-specific temp directory
+            if (is_dir($cookiesDir) && is_writable($cookiesDir)) {
+                $settings['cookies_path'] = $cookiesDir . '/embed-cookies.txt';
+                return $settings;
+            }
+        }
+
+        // Use plugin-specific Craft temp directory when available and writable
+        try {
             $tempDir = Craft::$app->getPath()->getTempPath() . '/oembed-cookies';
             if (!is_dir($tempDir)) {
                 @mkdir($tempDir, 0755, true);
             }
-            $settings['cookies_path'] = $tempDir . '/embed-cookies-' . uniqid() . '.txt';
+            if (is_dir($tempDir) && is_writable($tempDir)) {
+                $settings['cookies_path'] = $tempDir . '/embed-cookies.txt';
+                return $settings;
+            }
+        } catch (\Throwable $e) {
+            Craft::warning('Unable to initialize Craft temp cookie directory: ' . $e->getMessage(), 'oembed');
         }
-        
+
+        // Fallback to system temp directory
+        $sysTempDir = rtrim(sys_get_temp_dir(), '/');
+        if ($sysTempDir !== '' && is_dir($sysTempDir) && is_writable($sysTempDir)) {
+            $settings['cookies_path'] = $sysTempDir . '/embed-cookies.txt';
+        }
+
         return $settings;
     }
 
@@ -310,9 +495,14 @@ class OembedService extends Component
 
         // Define directories to clean
         $dirsToClean = [
-            Craft::$app->getPath()->getTempPath() . '/oembed-cookies',
             sys_get_temp_dir()
         ];
+
+        try {
+            $dirsToClean[] = Craft::$app->getPath()->getTempPath() . '/oembed-cookies';
+        } catch (\Throwable $e) {
+            Craft::warning('Unable to resolve Craft temp path during cookie cleanup: ' . $e->getMessage(), 'oembed');
+        }
 
         // Add custom cookies path if set
         if (!empty($this->settings->cookiesPath)) {
@@ -397,7 +587,7 @@ class OembedService extends Component
         $html = $media->getCode() ?: null;
 
         if (empty($html) || empty((string)$url)) {
-            return empty((string)$url) ? '' : '<iframe src="' . $url . '"></iframe>';
+            return empty((string)$url) ? '' : ($this->buildFallbackIframeHtml($url) ?? '');
         }
 
         $html = $data['html'];
@@ -607,7 +797,7 @@ class OembedService extends Component
         // Process DOM and apply options
         $data = $media instanceof EmbedAdapter ? ($media->data ?? []) : [];
         if (empty($data)) {
-            $data = ['html' => $url ? '<iframe src="' . $url . '"></iframe>' : null];
+            $data = ['html' => $this->buildFallbackIframeHtml($url)];
         }
 
         $media = $this->processDomAndApplyOptions($media, $data, $url, $options);

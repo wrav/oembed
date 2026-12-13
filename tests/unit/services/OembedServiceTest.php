@@ -198,13 +198,56 @@ class OembedServiceTest extends Unit
         $service->setPluginService($this->mockPlugin);
         $service->setSettings($this->mockSettings);
         $service->setEventDispatcher($this->mockEventDispatcher);
-        $service->method('createEmbed')->willReturn(null);
+        $service->expects($this->once())
+            ->method('createEmbed')
+            ->with('https://www.youtube.com/watch?v=gUO37bwl7Dc', $this->isType('array'), $this->isType('array'))
+            ->willReturn(null);
 
         $result = $service->render('www.youtube.com/watch?v=gUO37bwl7Dc');
 
         $this->assertNotNull($result);
         $this->assertStringContainsString('iframe', (string)$result);
-        $this->assertStringContainsString('https://www.youtube.com/watch?v=gUO37bwl7Dc', (string)$result);
+        $this->assertStringContainsString('https://www.youtube.com/embed/gUO37bwl7Dc', (string)$result);
+    }
+
+    public function testRenderNormalizesSchemeLessNonYouTubeUrlForFallback()
+    {
+        $this->mockSettings->enableCache = false;
+
+        $mockPlugin = $this->createMock(\craft\base\Plugin::class);
+        $mockPlugin->method('getVersion')->willReturn('3.1.5');
+        $this->mockPlugin->method('getPlugin')->with('oembed')->willReturn($mockPlugin);
+
+        $service = $this->getMockBuilder(OembedService::class)
+            ->onlyMethods(['createEmbed'])
+            ->getMock();
+
+        $service->setCacheService($this->mockCache);
+        $service->setPluginService($this->mockPlugin);
+        $service->setSettings($this->mockSettings);
+        $service->setEventDispatcher($this->mockEventDispatcher);
+        $service->expects($this->once())
+            ->method('createEmbed')
+            ->with('https://example.com/video/123', $this->isType('array'), $this->isType('array'))
+            ->willReturn(null);
+
+        $result = $service->render('example.com/video/123');
+
+        $this->assertNotNull($result);
+        $this->assertStringContainsString('iframe', (string)$result);
+        $this->assertStringContainsString('https://example.com/video/123', (string)$result);
+    }
+
+    public function testExtractYouTubeVideoIdRejectsNonYouTubeAndInvalidUrls()
+    {
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('extractYouTubeVideoId');
+        $method->setAccessible(true);
+
+        $this->assertNull($method->invokeArgs($this->service, ['https://notyoutube.com/watch?v=_HWRGKfSq3A']));
+        $this->assertNull($method->invokeArgs($this->service, ['https://www.youtube.com/playlist?list=PL12345']));
+        $this->assertNull($method->invokeArgs($this->service, ['https://vimeo.com/76979871']));
+        $this->assertNull($method->invokeArgs($this->service, ['invalid-url']));
     }
 
     public function testRenderHandlesEmptyUrl()
