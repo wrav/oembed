@@ -71,7 +71,31 @@ class OembedServiceTest extends Unit
         $result = $method->invokeArgs($this->service, [$options]);
         
         $this->assertEquals('test-fb-key', $result['facebook']['key']);
+        $this->assertEquals('test-fb-key', $result['facebook:token']);
+        $this->assertEquals('test-fb-key', $result['instagram:token']);
         $this->assertEquals(1, $result['autoplay']);
+    }
+
+    public function testPrepareOptionsRespectsExplicitTokenOverridesAndLegacyKey()
+    {
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('prepareOptions');
+        $method->setAccessible(true);
+
+        $this->mockSettings->facebookKey = 'global-key';
+        $explicitResult = $method->invokeArgs($this->service, [[
+            'facebook:token' => 'explicit-fb',
+            'instagram:token' => 'explicit-ig',
+        ]]);
+        $this->assertEquals('explicit-fb', $explicitResult['facebook:token']);
+        $this->assertEquals('explicit-ig', $explicitResult['instagram:token']);
+
+        $this->mockSettings->facebookKey = null;
+        $legacyResult = $method->invokeArgs($this->service, [[
+            'facebook' => ['key' => 'legacy-key'],
+        ]]);
+        $this->assertEquals('legacy-key', $legacyResult['facebook:token']);
+        $this->assertEquals('legacy-key', $legacyResult['instagram:token']);
     }
 
     public function testPrepareOptionsWithoutFacebookKey()
@@ -87,6 +111,8 @@ class OembedServiceTest extends Unit
         $result = $method->invokeArgs($this->service, [$options]);
         
         $this->assertArrayNotHasKey('facebook', $result);
+        $this->assertArrayNotHasKey('facebook:token', $result);
+        $this->assertArrayNotHasKey('instagram:token', $result);
         $this->assertEquals(1, $result['autoplay']);
     }
 
@@ -327,5 +353,29 @@ class OembedServiceTest extends Unit
         $this->assertFalse($iframe->hasAttribute('data-cookieblock-src'));
         $this->assertFalse($iframe->hasAttribute('data-cookieconsent'));
         $this->assertEquals('https://www.youtube.com/embed/123', $iframe->getAttribute('src'));
+    }
+
+    /**
+     * @dataProvider lookalikeSocialUrlsProvider
+     */
+    public function testSocialFallbackRejectsLookalikeAndInvalidDomains(string $lookalikeUrl)
+    {
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('buildFallbackHtml');
+        $method->setAccessible(true);
+
+        $html = $method->invoke($this->service, $lookalikeUrl);
+
+        $this->assertSame('<iframe src="' . htmlspecialchars($lookalikeUrl, ENT_QUOTES, 'UTF-8') . '"></iframe>', $html);
+    }
+
+    public static function lookalikeSocialUrlsProvider(): array
+    {
+        return [
+            'lookalike x.com' => ['https://notx.com/user/status/123456'],
+            'lookalike twitter.com' => ['https://nottwitter.com/user/status/123456'],
+            'lookalike instagram.com' => ['https://myinstagram.com/reel/DDP7yUypbZs/'],
+            'lookalike facebook.com' => ['https://fakefacebook.com/user/posts/123456'],
+        ];
     }
 }

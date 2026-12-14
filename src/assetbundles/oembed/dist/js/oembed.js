@@ -50,6 +50,12 @@ $('body').on('input paste keyup blur change', 'input.oembed-field', function () 
 
                 if (res) {
                     preview.html(res);
+                    if (window.twttr && window.twttr.widgets) {
+                        window.twttr.widgets.load(preview[0]);
+                    }
+                    if (window.instgrm && window.instgrm.Embeds) {
+                        window.instgrm.Embeds.process();
+                    }
                 } else {
                     preview.html(
                         '<p class="error">Please check your URL.</p>'
