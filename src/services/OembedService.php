@@ -12,6 +12,7 @@ namespace wrav\oembed\services;
 
 use craft;
 use craft\base\Component;
+use craft\helpers\App;
 use craft\helpers\Template;
 use DOMDocument;
 use Embed\Embed;
@@ -184,14 +185,42 @@ class OembedService extends Component
     }
 
     /**
-     * Set up options with Facebook API key if available
+     * Set up options with Facebook/Instagram API keys if available
      */
     protected function prepareOptions(array $options): array
     {
-        if ($this->settings->facebookKey) {
-            $options['facebook']['key'] = $this->settings->facebookKey;
+        $legacyKey = $options['facebook']['key'] ?? null;
+        $rawToken = $this->settings->facebookKey ?: null;
+        $parsedToken = is_string($rawToken) ? App::parseEnv($rawToken) : null;
+        $token = is_string($parsedToken) && $parsedToken !== '' ? $parsedToken : null;
+
+        if ($token) {
+            $options['facebook']['key'] = $options['facebook']['key'] ?? $token;
         }
+
+        $effectiveToken = $legacyKey ?: $token;
+        if ($effectiveToken) {
+            if (empty($options['facebook:token'])) {
+                $options['facebook:token'] = $effectiveToken;
+            }
+            if (empty($options['instagram:token'])) {
+                $options['instagram:token'] = $effectiveToken;
+            }
+        }
+
         return $options;
+    }
+
+    /**
+     * Create an Embed crawler configured with plugin cookie settings
+     */
+    protected function createCrawler(): \Embed\Http\Crawler
+    {
+        $curlClient = new \Embed\Http\CurlClient();
+        $cookieSettings = $this->getCookieSettings();
+        $curlClient->setSettings($cookieSettings);
+
+        return new \Embed\Http\Crawler($curlClient);
     }
 
     /**
@@ -199,17 +228,15 @@ class OembedService extends Component
      */
     protected function createEmbed(string $url, array $options, array $factories): ?EmbedAdapter
     {
+        $crawler = null;
+
         try {
             array_multisort($options);
-            
-            // Create a custom crawler with cookie settings
-            $curlClient = new \Embed\Http\CurlClient();
-            $cookieSettings = $this->getCookieSettings();
-            $curlClient->setSettings($cookieSettings);
-            
-            $crawler = new \Embed\Http\Crawler($curlClient);
+
+            $crawler = $this->createCrawler();
             $embed = new Embed($crawler);
-        
+            $embed->setSettings($options);
+
             // Add custom factories
             if (count($factories) > 0) {
                 foreach ($factories as $factory) {
@@ -221,12 +248,191 @@ class OembedService extends Component
             $infos->setSettings($options);
             $data = $infos->getOEmbed()->all();
 
+            if (empty($data['html']) && $this->isXOrTwitterUrl($url)) {
+                $twitterData = $this->fetchTwitterOembed($crawler, $url, $options);
+                if (!empty($twitterData['html'])) {
+                    $data = $twitterData;
+                }
+            }
+
             return new EmbedAdapter($data, $infos);
         } catch (Exception $e) {
+            if ($crawler !== null && $this->isXOrTwitterUrl($url)) {
+                $twitterData = $this->fetchTwitterOembed($crawler, $url, $options);
+                if (!empty($twitterData['html'])) {
+                    return new EmbedAdapter($twitterData);
+                }
+            }
+
             $this->logError($e->getMessage());
             $this->triggerBrokenUrlEvent($url);
             return null;
         }
+    }
+
+    /**
+     * Fetch embed data directly from X/Twitter's public oEmbed endpoint when scraping fails or redirects to login
+     */
+    protected function fetchTwitterOembed(\Embed\Http\Crawler $crawler, string $url, array $options = []): array
+    {
+        if (!$this->isXOrTwitterUrl($url)) {
+            return [];
+        }
+
+        $status = $this->extractTwitterStatus($url);
+        $targetUrl = $status
+            ? 'https://x.com/' . $status['user'] . '/status/' . $status['id']
+            : $url;
+
+        $query = ['url' => $targetUrl, 'format' => 'json'];
+        if (!empty($options['oembed:query_parameters']) && is_array($options['oembed:query_parameters'])) {
+            $query = array_merge($query, $options['oembed:query_parameters']);
+        }
+
+        try {
+            $endpoint = 'https://publish.twitter.com/oembed?' . http_build_query($query);
+            $request = $crawler->createRequest('GET', $endpoint);
+            $response = $crawler->sendRequest($request);
+
+            if ($response->getStatusCode() >= 400) {
+                return [];
+            }
+
+            $decoded = json_decode((string)$response->getBody(), true);
+            if (is_array($decoded) && !empty($decoded['html'])) {
+                return $decoded;
+            }
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        return [];
+    }
+
+    /**
+     * Determine whether a URL points to X or Twitter
+     */
+    protected function isXOrTwitterUrl(string $url): bool
+    {
+        $host = strtolower((string)parse_url($url, PHP_URL_HOST));
+        return in_array($host, [
+            'x.com',
+            'www.x.com',
+            'mobile.x.com',
+            'twitter.com',
+            'www.twitter.com',
+            'mobile.twitter.com',
+        ], true);
+    }
+
+    /**
+     * Extract user and status ID from an X/Twitter status URL
+     */
+    protected function extractTwitterStatus(string $url): ?array
+    {
+        if (!$this->isXOrTwitterUrl($url)) {
+            return null;
+        }
+
+        $path = (string)(parse_url($url, PHP_URL_PATH) ?? '');
+        if (preg_match('#^/(?:(i/web)|([A-Za-z0-9_]{1,15}|i))/status(?:es)?/(\d+)(?:/|$)#i', $path, $matches)) {
+            return [
+                'user' => !empty($matches[1]) ? 'i' : $matches[2],
+                'id' => $matches[3],
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Convert an Instagram post/reel/TV URL to its frameable /embed/ URL
+     */
+    protected function extractInstagramEmbedUrl(string $url): ?string
+    {
+        $host = strtolower((string)parse_url($url, PHP_URL_HOST));
+        if (!in_array($host, ['instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am', 'www.instagr.am'], true)) {
+            return null;
+        }
+
+        $path = (string)(parse_url($url, PHP_URL_PATH) ?? '');
+        if (preg_match('#^/(?:[A-Za-z0-9_.]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)(?:/(?:embed(?:/captioned)?)?)?/?$#i', $path, $matches)) {
+            $type = strtolower($matches[1]);
+            if ($type === 'reels') {
+                $type = 'reel';
+            }
+
+            return 'https://www.instagram.com/' . $type . '/' . $matches[2] . '/embed/';
+        }
+
+        return null;
+    }
+
+    /**
+     * Convert a Facebook post, video, or page URL to its frameable plugins embed URL
+     */
+    protected function extractFacebookEmbedUrl(string $url): ?string
+    {
+        $host = strtolower((string)parse_url($url, PHP_URL_HOST));
+        if (!in_array($host, ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'fb.watch', 'www.fb.watch'], true)) {
+            return null;
+        }
+
+        $path = (string)(parse_url($url, PHP_URL_PATH) ?? '');
+
+        if (str_starts_with(strtolower($path), '/plugins/')) {
+            return $url;
+        }
+
+        if (
+            in_array($host, ['fb.watch', 'www.fb.watch'], true)
+            || preg_match('#^/(?:video\.php|watch/?$|reel/|share/v/|share/r/)#i', $path)
+            || stripos($path, '/videos/') !== false
+        ) {
+            return 'https://www.facebook.com/plugins/video.php?href=' . rawurlencode($url) . '&show_text=false';
+        }
+
+        if (
+            preg_match('#^/(?:photo\.php|photo/?$|permalink\.php|story\.php|media/|questions/|notes/|share/p/)#i', $path)
+            || preg_match('#/(?:posts|photos|activity)/#i', $path)
+        ) {
+            return 'https://www.facebook.com/plugins/post.php?href=' . rawurlencode($url) . '&show_text=true';
+        }
+
+        $trimmedPath = trim($path, '/');
+        if ($trimmedPath !== '') {
+            $firstSegment = strtolower(explode('/', $trimmedPath)[0]);
+            if (!in_array($firstSegment, ['login', 'login.php', 'sharer', 'sharer.php', 'dialog', 'home.php', 'reg', 'r.php'], true)) {
+                return 'https://www.facebook.com/plugins/page.php?href=' . rawurlencode($url);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Build fallback embed HTML, using provider-safe embed endpoints to avoid X-Frame-Options blocks
+     */
+    protected function buildFallbackHtml(string $url): ?string
+    {
+        if (empty($url)) {
+            return null;
+        }
+
+        if ($status = $this->extractTwitterStatus($url)) {
+            $tweetUrl = 'https://twitter.com/' . $status['user'] . '/status/' . $status['id'];
+            return '<blockquote class="twitter-tweet"><a href="' . htmlspecialchars($tweetUrl, ENT_QUOTES, 'UTF-8') . '"></a></blockquote><script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>';
+        }
+
+        if ($instagramEmbedUrl = $this->extractInstagramEmbedUrl($url)) {
+            return '<iframe src="' . htmlspecialchars($instagramEmbedUrl, ENT_QUOTES, 'UTF-8') . '" width="400" height="480" frameborder="0" scrolling="no" allowtransparency="true"></iframe>';
+        }
+
+        if ($facebookEmbedUrl = $this->extractFacebookEmbedUrl($url)) {
+            return '<iframe src="' . htmlspecialchars($facebookEmbedUrl, ENT_QUOTES, 'UTF-8') . '" width="500" height="500" style="border:none;overflow:hidden" scrolling="no" frameborder="0" allowfullscreen="true"></iframe>';
+        }
+
+        return '<iframe src="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '"></iframe>';
     }
 
     /**
@@ -235,7 +441,7 @@ class OembedService extends Component
     private function createFallbackAdapter(string $url): FallbackAdapter
     {
         return new FallbackAdapter([
-            'html' => $url ? '<iframe src="' . $url . '"></iframe>' : null
+            'html' => $this->buildFallbackHtml($url),
         ]);
     }
 
@@ -366,6 +572,7 @@ class OembedService extends Component
 
             $iframe = $dom->getElementsByTagName('iframe')->item(0);
             if (!$iframe) {
+                $media->url = $media->url ?: $url;
                 return $media;
             }
 
@@ -397,7 +604,7 @@ class OembedService extends Component
         $html = $media->getCode() ?: null;
 
         if (empty($html) || empty((string)$url)) {
-            return empty((string)$url) ? '' : '<iframe src="' . $url . '"></iframe>';
+            return empty((string)$url) ? '' : ($this->buildFallbackHtml($url) ?? '');
         }
 
         $html = $data['html'];
@@ -606,8 +813,13 @@ class OembedService extends Component
 
         // Process DOM and apply options
         $data = $media instanceof EmbedAdapter ? ($media->data ?? []) : [];
-        if (empty($data)) {
-            $data = ['html' => $url ? '<iframe src="' . $url . '"></iframe>' : null];
+        if (empty($data['html'])) {
+            $fallbackHtml = $this->buildFallbackHtml($url);
+            $data['html'] = $fallbackHtml;
+            if ($media instanceof EmbedAdapter && empty($media->code)) {
+                $media->data['html'] = $fallbackHtml;
+                $media->code = $fallbackHtml ?? '';
+            }
         }
 
         $media = $this->processDomAndApplyOptions($media, $data, $url, $options);
