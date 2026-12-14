@@ -12,6 +12,7 @@ namespace wrav\oembed\services;
 
 use craft;
 use craft\base\Component;
+use craft\helpers\App;
 use craft\helpers\Template;
 use DOMDocument;
 use Embed\Embed;
@@ -19,6 +20,10 @@ use Exception;
 use wrav\oembed\adapters\EmbedAdapter;
 use wrav\oembed\adapters\FallbackAdapter;
 use wrav\oembed\events\BrokenUrlEvent;
+use wrav\oembed\extractors\detectors\GoogleMapsCode;
+use wrav\oembed\extractors\detectors\OpenStreetMapCode;
+use wrav\oembed\extractors\GoogleMapsExtractor;
+use wrav\oembed\extractors\OpenStreetMapExtractor;
 use wrav\oembed\Oembed;
 
 /**
@@ -184,14 +189,64 @@ class OembedService extends Component
     }
 
     /**
-     * Set up options with Facebook API key if available
+     * Set up options with API keys if available
      */
     protected function prepareOptions(array $options): array
     {
         if ($this->settings->facebookKey) {
             $options['facebook']['key'] = $this->settings->facebookKey;
         }
+
+        $rawGoogleMapsKey = $this->settings->googleMapsKey ?: null;
+        $parsedGoogleMapsKey = is_string($rawGoogleMapsKey) ? App::parseEnv($rawGoogleMapsKey) : null;
+        if (is_string($parsedGoogleMapsKey) && $parsedGoogleMapsKey !== '' && empty($options['google_maps:key'])) {
+            $options['google_maps:key'] = $parsedGoogleMapsKey;
+        }
+
         return $options;
+    }
+
+    /**
+     * Create an Embed crawler configured with plugin cookie settings
+     */
+    protected function createCrawler(): \Embed\Http\Crawler
+    {
+        $curlClient = new \Embed\Http\CurlClient();
+        $cookieSettings = $this->getCookieSettings();
+        $curlClient->setSettings($cookieSettings);
+
+        return new \Embed\Http\Crawler($curlClient);
+    }
+
+    /**
+     * Register built-in custom extractors for providers not handled by embed/embed oEmbed
+     */
+    protected function registerBuiltInExtractors(Embed $embed): void
+    {
+        $extractorFactory = $embed->getExtractorFactory();
+
+        foreach ([
+            'google.com',
+            'google.co.uk',
+            'google.com.au',
+            'google.ca',
+            'google.de',
+            'google.fr',
+            'google.ch',
+            'google.at',
+            'google.nl',
+            'google.be',
+            'google.es',
+            'google.it',
+            'google.co.jp',
+            'google.co.nz',
+        ] as $googleDomain) {
+            $extractorFactory->addAdapter($googleDomain, GoogleMapsExtractor::class);
+        }
+
+        foreach (['openstreetmap.org', 'osm.org'] as $osmDomain) {
+            $extractorFactory->addAdapter($osmDomain, OpenStreetMapExtractor::class);
+        }
     }
 
     /**
@@ -201,15 +256,13 @@ class OembedService extends Component
     {
         try {
             array_multisort($options);
-            
-            // Create a custom crawler with cookie settings
-            $curlClient = new \Embed\Http\CurlClient();
-            $cookieSettings = $this->getCookieSettings();
-            $curlClient->setSettings($cookieSettings);
-            
-            $crawler = new \Embed\Http\Crawler($curlClient);
+
+            $crawler = $this->createCrawler();
             $embed = new Embed($crawler);
-        
+            $embed->setSettings($options);
+
+            $this->registerBuiltInExtractors($embed);
+
             // Add custom factories
             if (count($factories) > 0) {
                 foreach ($factories as $factory) {
@@ -221,6 +274,16 @@ class OembedService extends Component
             $infos->setSettings($options);
             $data = $infos->getOEmbed()->all();
 
+            if (empty($data['html']) && $infos->code && !empty($infos->code->html)) {
+                $data['html'] = $infos->code->html;
+                if ($infos->code->width !== null) {
+                    $data['width'] ??= $infos->code->width;
+                }
+                if ($infos->code->height !== null) {
+                    $data['height'] ??= $infos->code->height;
+                }
+            }
+
             return new EmbedAdapter($data, $infos);
         } catch (Exception $e) {
             $this->logError($e->getMessage());
@@ -230,12 +293,36 @@ class OembedService extends Component
     }
 
     /**
+     * Build fallback embed HTML, using provider extractors when direct requests fail
+     */
+    protected function buildFallbackHtml(string $url, array $options = []): ?string
+    {
+        if (empty($url)) {
+            return null;
+        }
+
+        $apiKey = is_string($options['google_maps:key'] ?? null) && $options['google_maps:key'] !== ''
+            ? $options['google_maps:key']
+            : null;
+
+        if ($googleMapsEmbedUrl = GoogleMapsCode::buildEmbedUrl($url, $apiKey)) {
+            return GoogleMapsCode::buildIframeHtml($googleMapsEmbedUrl);
+        }
+
+        if ($osmEmbedUrl = OpenStreetMapCode::buildEmbedUrl($url)) {
+            return OpenStreetMapCode::buildIframeHtml($osmEmbedUrl);
+        }
+
+        return '<iframe src="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '"></iframe>';
+    }
+
+    /**
      * Create fallback adapter when embed fails
      */
-    private function createFallbackAdapter(string $url): FallbackAdapter
+    private function createFallbackAdapter(string $url, array $options = []): FallbackAdapter
     {
         return new FallbackAdapter([
-            'html' => $url ? '<iframe src="' . $url . '"></iframe>' : null
+            'html' => $this->buildFallbackHtml($url, $options),
         ]);
     }
 
@@ -355,7 +442,7 @@ class OembedService extends Component
     {
         try {
             $dom = new DOMDocument;
-            $html = $this->prepareHtml($media, $data, $url);
+            $html = $this->prepareHtml($media, $data, $url, $options);
             
             // Skip DOM processing if HTML is empty
             if (empty($html)) {
@@ -392,12 +479,12 @@ class OembedService extends Component
     /**
      * Prepare HTML for DOM processing
      */
-    private function prepareHtml($media, array $data, string $url): string
+    private function prepareHtml($media, array $data, string $url, array $options = []): string
     {
         $html = $media->getCode() ?: null;
 
         if (empty($html) || empty((string)$url)) {
-            return empty((string)$url) ? '' : '<iframe src="' . $url . '"></iframe>';
+            return empty((string)$url) ? '' : ($this->buildFallbackHtml($url, $options) ?? '');
         }
 
         $html = $data['html'];
@@ -601,13 +688,13 @@ class OembedService extends Component
         // Try to create embed, fallback if it fails
         $media = $this->createEmbed($url, $options, $factories);
         if ($media === null) {
-            $media = $this->createFallbackAdapter($url);
+            $media = $this->createFallbackAdapter($url, $options);
         }
 
         // Process DOM and apply options
         $data = $media instanceof EmbedAdapter ? ($media->data ?? []) : [];
-        if (empty($data)) {
-            $data = ['html' => $url ? '<iframe src="' . $url . '"></iframe>' : null];
+        if (empty($data['html'])) {
+            $data['html'] = $this->buildFallbackHtml($url, $options);
         }
 
         $media = $this->processDomAndApplyOptions($media, $data, $url, $options);

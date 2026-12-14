@@ -56,6 +56,11 @@ class Settings extends Model
     public $facebookKey;
 
     /**
+     * @var string Optional Google Maps Embed API key
+     */
+    public $googleMapsKey = '';
+
+    /**
      * @var bool
      */
     public $enableCookieCleanup = true;
@@ -101,6 +106,9 @@ class Settings extends Model
 
             ['facebookKey', 'string'],
             ['facebookKey', 'default', 'value' => ''],
+
+            ['googleMapsKey', 'string'],
+            ['googleMapsKey', 'default', 'value' => ''],
 
             ['notificationEmail', 'string'],
             ['notificationEmail', 'default', 'value' => ''],
