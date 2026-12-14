@@ -328,4 +328,26 @@ class OembedServiceTest extends Unit
         $this->assertFalse($iframe->hasAttribute('data-cookieconsent'));
         $this->assertEquals('https://www.youtube.com/embed/123', $iframe->getAttribute('src'));
     }
+
+    /**
+     * @dataProvider nonVideoVimeoUrlsProvider
+     */
+    public function testVimeoFallbackRejectsLookalikeAndNonVideoUrls(string $url)
+    {
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('buildFallbackHtml');
+        $method->setAccessible(true);
+
+        $html = $method->invoke($this->service, $url);
+
+        $this->assertSame('<iframe src="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '"></iframe>', $html);
+    }
+
+    public static function nonVideoVimeoUrlsProvider(): array
+    {
+        return [
+            'lookalike domain' => ['https://notvimeo.com/76979871'],
+            'non-video vimeo page' => ['https://vimeo.com/about'],
+        ];
+    }
 }
