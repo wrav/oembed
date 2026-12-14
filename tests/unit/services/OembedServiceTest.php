@@ -116,6 +116,39 @@ class OembedServiceTest extends Unit
         $this->assertEquals(1, $result['autoplay']);
     }
 
+    public function testPrepareOptionsParsesEnvVarInFacebookKey()
+    {
+        $envName = 'OEMBED_TEST_FB_TOKEN';
+        $unsetEnvName = 'OEMBED_UNSET_FB_TOKEN';
+
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('prepareOptions');
+        $method->setAccessible(true);
+
+        putenv($envName . '=env-app|env-secret');
+        $_ENV[$envName] = 'env-app|env-secret';
+        $_SERVER[$envName] = 'env-app|env-secret';
+
+        try {
+            $this->mockSettings->facebookKey = '$' . $envName;
+            $resolved = $method->invokeArgs($this->service, [[]]);
+
+            $this->assertEquals('env-app|env-secret', $resolved['facebook']['key']);
+            $this->assertEquals('env-app|env-secret', $resolved['facebook:token']);
+            $this->assertEquals('env-app|env-secret', $resolved['instagram:token']);
+
+            $this->mockSettings->facebookKey = '$' . $unsetEnvName;
+            $unresolved = $method->invokeArgs($this->service, [[]]);
+
+            $this->assertArrayNotHasKey('facebook', $unresolved);
+            $this->assertArrayNotHasKey('facebook:token', $unresolved);
+            $this->assertArrayNotHasKey('instagram:token', $unresolved);
+        } finally {
+            putenv($envName);
+            unset($_ENV[$envName], $_SERVER[$envName]);
+        }
+    }
+
     public function testManageGdprDisabled()
     {
         $this->mockSettings->enableGdpr = false;

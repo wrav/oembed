@@ -12,6 +12,7 @@ namespace wrav\oembed\services;
 
 use craft;
 use craft\base\Component;
+use craft\helpers\App;
 use craft\helpers\Template;
 use DOMDocument;
 use Embed\Embed;
@@ -189,7 +190,9 @@ class OembedService extends Component
     protected function prepareOptions(array $options): array
     {
         $legacyKey = $options['facebook']['key'] ?? null;
-        $token = $this->settings->facebookKey ?: null;
+        $rawToken = $this->settings->facebookKey ?: null;
+        $parsedToken = is_string($rawToken) ? App::parseEnv($rawToken) : null;
+        $token = is_string($parsedToken) && $parsedToken !== '' ? $parsedToken : null;
 
         if ($token) {
             $options['facebook']['key'] = $options['facebook']['key'] ?? $token;
