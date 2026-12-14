@@ -144,22 +144,24 @@ class EmbedAdapter
         }
 
         // Set width, height and aspect ratio from the extractorData code object, if they are not set
-        try {
-            $codeObject = $this->extractorData->code;
+        if ($this->extractorData) {
+            try {
+                $codeObject = $this->extractorData->code;
 
-            if($codeObject && $this->width === null) {
-                $this->width = $codeObject->width;
-            }
+                if($codeObject && $this->width === null) {
+                    $this->width = $codeObject->width;
+                }
 
-            if($codeObject && $this->height === null) {
-                $this->height = $codeObject->height;
-            }
+                if($codeObject && $this->height === null) {
+                    $this->height = $codeObject->height;
+                }
 
-            if($codeObject && $this->ratio === null) {
-                $this->aspectRatio = $codeObject->ratio;
+                if($codeObject && $this->ratio === null) {
+                    $this->aspectRatio = $codeObject->ratio;
+                }
+            } catch (\Exception $e) {
+                // Do nothing if the property doesn't exist
             }
-        } catch (\Exception $e) {
-            // Do nothing if the property doesn't exist
         }
     }
 

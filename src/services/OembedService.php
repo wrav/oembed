@@ -230,12 +230,82 @@ class OembedService extends Component
     }
 
     /**
+     * Convert a Vimeo video URL into its frameable player.vimeo.com embed URL
+     */
+    protected function extractVimeoEmbedUrl(string $url): ?string
+    {
+        $host = strtolower((string)parse_url($url, PHP_URL_HOST));
+        if (!in_array($host, ['vimeo.com', 'www.vimeo.com', 'player.vimeo.com'], true)) {
+            return null;
+        }
+
+        $path = (string)(parse_url($url, PHP_URL_PATH) ?? '');
+
+        if ($host === 'player.vimeo.com') {
+            return preg_match('#^/video/\d+(?:/|$)#', $path) ? $url : null;
+        }
+
+        $patterns = [
+            '#^/(\d+)(?:/([a-zA-Z0-9]+))?/?$#',
+            '#^/channels/[^/]+/(\d+)(?:/([a-zA-Z0-9]+))?/?$#i',
+            '#^/groups/[^/]+/videos/(\d+)(?:/([a-zA-Z0-9]+))?/?$#i',
+            '#^/(?:album|showcase)/\d+/video/(\d+)(?:/([a-zA-Z0-9]+))?/?$#i',
+            '#^/manage/videos/(\d+)(?:/([a-zA-Z0-9]+))?/?$#i',
+            '#^/ondemand/[^/]+/(\d+)(?:/([a-zA-Z0-9]+))?/?$#i',
+        ];
+
+        $videoId = null;
+        $hash = '';
+        foreach ($patterns as $pattern) {
+            if (preg_match($pattern, $path, $matches)) {
+                $videoId = $matches[1];
+                $hash = $matches[2] ?? '';
+                break;
+            }
+        }
+
+        if ($videoId === null) {
+            return null;
+        }
+
+        if ($hash === '') {
+            parse_str((string)(parse_url($url, PHP_URL_QUERY) ?? ''), $query);
+            if (!empty($query['h']) && is_string($query['h']) && preg_match('/^[a-zA-Z0-9]+$/', $query['h'])) {
+                $hash = $query['h'];
+            }
+        }
+
+        $embedUrl = 'https://player.vimeo.com/video/' . $videoId;
+        if ($hash !== '') {
+            $embedUrl .= '?' . http_build_query(['h' => $hash]);
+        }
+
+        return $embedUrl;
+    }
+
+    /**
+     * Build fallback embed HTML using provider-safe embed URLs where applicable
+     */
+    protected function buildFallbackHtml(string $url): ?string
+    {
+        if (empty($url)) {
+            return null;
+        }
+
+        if ($vimeoEmbedUrl = $this->extractVimeoEmbedUrl($url)) {
+            return '<iframe src="' . htmlspecialchars($vimeoEmbedUrl, ENT_QUOTES, 'UTF-8') . '" frameborder="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen=""></iframe>';
+        }
+
+        return '<iframe src="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '"></iframe>';
+    }
+
+    /**
      * Create fallback adapter when embed fails
      */
     private function createFallbackAdapter(string $url): FallbackAdapter
     {
         return new FallbackAdapter([
-            'html' => $url ? '<iframe src="' . $url . '"></iframe>' : null
+            'html' => $this->buildFallbackHtml($url),
         ]);
     }
 
@@ -397,7 +467,7 @@ class OembedService extends Component
         $html = $media->getCode() ?: null;
 
         if (empty($html) || empty((string)$url)) {
-            return empty((string)$url) ? '' : '<iframe src="' . $url . '"></iframe>';
+            return empty((string)$url) ? '' : ($this->buildFallbackHtml($url) ?? '');
         }
 
         $html = $data['html'];
@@ -606,8 +676,8 @@ class OembedService extends Component
 
         // Process DOM and apply options
         $data = $media instanceof EmbedAdapter ? ($media->data ?? []) : [];
-        if (empty($data)) {
-            $data = ['html' => $url ? '<iframe src="' . $url . '"></iframe>' : null];
+        if (empty($data['html'])) {
+            $data['html'] = $this->buildFallbackHtml($url);
         }
 
         $media = $this->processDomAndApplyOptions($media, $data, $url, $options);
