@@ -119,4 +119,25 @@ class CookieCleanupTest extends TestCase
         $this->assertStringContainsString($this->tempDir, $settings['cookies_path']);
         $this->assertStringContainsString('embed-cookies', $settings['cookies_path']);
     }
+
+    public function testGetCookieSettingsFallsBackWhenCustomPathNotWritable()
+    {
+        $settingsModel = new Settings();
+        $settingsModel->cookiesPath = '/dev/null/cannot-create-dir';
+
+        $service = new OembedService();
+        $reflection = new \ReflectionClass($service);
+        $settingsProperty = $reflection->getProperty('settings');
+        $settingsProperty->setAccessible(true);
+        $settingsProperty->setValue($service, $settingsModel);
+
+        $method = $reflection->getMethod('getCookieSettings');
+        $method->setAccessible(true);
+
+        $result = $method->invoke($service);
+
+        $this->assertArrayHasKey('cookies_path', $result);
+        $this->assertStringEndsWith('/embed-cookies.txt', $result['cookies_path']);
+        $this->assertTrue(is_writable(dirname($result['cookies_path'])));
+    }
 }
