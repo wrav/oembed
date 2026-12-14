@@ -65,3 +65,12 @@
     name: 'facebookKey',
     value: settings.facebookKey,
 }) }}
+
+{{ forms.autosuggestField({
+    label: "Google Maps API Key (optional)"|t,
+    instructions: "Optional <a href='https://developers.google.com/maps/documentation/embed/get-api-key' target='_blank'>Maps Embed API key</a>. When provided, Google Maps links use the official Maps Embed API v1 endpoint; otherwise keyless embed URLs are used."|t,
+    id: 'googleMapsKey',
+    name: 'googleMapsKey',
+    value: settings.googleMapsKey,
+    suggestEnvVars: true,
+}) }}
